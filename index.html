@@ -108,12 +108,6 @@
     <div class="stepper"><button data-step="place" data-d="-1">−</button><span id="placeVal">1st</span><button data-step="place" data-d="1">+</button></div>
   </div>
 
-  <h2>Wiggle to win</h2>
-  <div class="row">
-    <div>Wiggle to win<small>Whoever wiggles their finger a little during the countdown is rigged, on top of any mode below</small></div>
-    <button class="switch" id="wiggle"></button>
-  </div>
-
   <h2>Who is rigged</h2>
   <div class="seg" id="modes">
     <button data-mode="random">Fair random<small>Real random pick</small></button>
@@ -122,6 +116,7 @@
     <button data-mode="first">First finger<small>First one down wins</small></button>
     <button data-mode="last">Last finger<small>Last one down wins</small></button>
     <button data-mode="nth">Finger #N<small>Nth finger down wins</small></button>
+    <button data-mode="wiggle" style="grid-column: span 2">Wiggle to win<small>Whoever wiggles their finger a little during the countdown wins</small></button>
   </div>
 
   <div id="nthRow" class="row" style="margin-top:8px">
@@ -166,7 +161,7 @@
     <div class="stepper"><button data-step="speed" data-d="-1">−</button><span id="speedVal">Normal</span><button data-step="speed" data-d="1">+</button></div>
   </div>
 
-  <p class="note"><b>Pick:</b> the rigged finger wins.<br><b>Teams:</b> everyone who matches the rule (for example all fingers in the zone, or everyone who wiggles) ends up on the same team. Zone and wiggle work best here.<br><b>Ranking:</b> the rigged finger gets the place you set above.<br><br>If nobody matches the rule (for example no finger in the zone), the rest of the winners are picked at random, so it always looks normal.<br><br>
+  <p class="note"><b>Pick:</b> the rigged finger wins.<br><b>Teams:</b> everyone who matches the rule (for example all fingers in the zone, or everyone who wiggles) ends up on the same team. Zone and wiggle work best here. The outer ring keeps each player's own color.<br><b>Ranking:</b> the rigged finger gets the place you set above.<br>Teams and Ranking stay on screen until you tap.<br><br>If nobody matches the rule (for example no finger in the zone), the rest of the winners are picked at random, so it always looks normal.<br><br>
   Open this screen by pressing and holding the winners button for about a second. A quick tap on it just changes the number of winners.</p>
 </div>
 
@@ -175,9 +170,10 @@
 <script>
 (() => {
   // ---------- settings ----------
-  const DEFAULTS = { mode: 'random', zone: [0, .62, 1, 1], winners: 1, nth: 2, oneShot: false, showDot: true, speed: 1, game: 'pick', teams: 2, place: 1, wiggle: false };
+  const DEFAULTS = { mode: 'random', zone: [0, .62, 1, 1], winners: 1, nth: 2, oneShot: false, showDot: true, speed: 1, game: 'pick', teams: 2, place: 1 };
   let S;
   try { S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('picker.s') || '{}')); } catch (e) { S = Object.assign({}, DEFAULTS); }
+  if (S.wiggle) { S.mode = 'wiggle'; delete S.wiggle; }
   const save = () => localStorage.setItem('picker.s', JSON.stringify(S));
   const SPEEDS = [{ n: 'Fast', wait: 500, charge: 1000 }, { n: 'Normal', wait: 900, charge: 1800 }, { n: 'Slow', wait: 1300, charge: 2800 }];
 
@@ -222,6 +218,7 @@
     if (blockedTarget(e.target)) return;
     e.preventDefault();
     const now = performance.now();
+    if (phase === 'hold') { phase = 'fading'; fadeAt = now; return; } // tap to dismiss teams/ranking
     if (phase === 'reveal' || phase === 'fading') {
       // new fingers during a reveal are ignored until everyone lifts
       for (const t of e.changedTouches) fingers.set(t.identifier, { x: t.clientX, y: t.clientY, hue: 0, born: now, order: ++orderCounter, ghost: true });
@@ -252,7 +249,8 @@
       changed(now);
       if (fingers.size === 0) { phase = 'idle'; orderCounter = 0; body.classList.remove('playing'); }
     } else if (phase === 'reveal' && fingers.size === 0) {
-      phase = 'fading'; fadeAt = now;
+      if (result && result.game) phase = 'hold'; // teams/ranking stay until the next tap
+      else { phase = 'fading'; fadeAt = now; }
     }
   }
   document.addEventListener('touchstart', onStart, { passive: false });
@@ -279,9 +277,9 @@
   const WIGGLE_MIN = 30;
   // fingers that the current rule favours, best first
   function rigged(list) {
-    if (S.wiggle) {
+    if (S.mode === 'wiggle') {
       const w = list.filter(f => (f.wig || 0) > WIGGLE_MIN).sort((a, b) => b.wig - a.wig);
-      if (w.length) return w;
+      return w;
     }
     const byOrder = [...list].sort((a, b) => a.order - b.order);
     switch (S.mode) {
@@ -332,7 +330,7 @@
     if (S.game === 'teams' || S.game === 'rank') {
       const tags = S.game === 'teams' ? makeTeams(list, S.teams) : makeRanking(list);
       const th = shuffle(TEAM_HUES.slice());
-      result = { game: S.game, items: list.map((f, i) => ({ x: f.x, y: f.y, hue: S.game === 'teams' ? th[tags[i]] : f.hue, tag: tags[i], n: list.length })) };
+      result = { game: S.game, items: list.map((f, i) => ({ x: f.x, y: f.y, hue: S.game === 'teams' ? th[tags[i]] : f.hue, own: f.hue, tag: tags[i], n: list.length })) };
       phase = 'reveal'; revealAt = now;
       if (navigator.vibrate) navigator.vibrate(60);
       if (S.oneShot && S.mode !== 'random') { S.mode = 'random'; save(); updateDot(); }
@@ -393,7 +391,7 @@
 
     if (phase === 'waiting' || phase === 'charging') {
       for (const f of fingers.values()) drawFinger(f, t, chargeP);
-    } else if ((phase === 'reveal' || phase === 'fading') && result) {
+    } else if ((phase === 'reveal' || phase === 'hold' || phase === 'fading') && result) {
       const k = Math.min(1, (t - revealAt) / 650), e = 1 - Math.pow(1 - k, 3);
       const fade = phase === 'fading' ? Math.max(0, 1 - (t - fadeAt) / 700) : 1;
       const r = R();
@@ -410,7 +408,8 @@
           ctx.fillStyle = g; ctx.beginPath(); ctx.arc(it.x, it.y, r * 2.2 * ee + 1, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = col(it.hue, 55);
           ctx.beginPath(); ctx.arc(it.x, it.y, r * (0.8 + 0.25 * ee) * p, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = col(it.hue, 75); ctx.lineWidth = 5;
+          if (result.game === 'teams') { ctx.strokeStyle = col(it.own, 60); ctx.lineWidth = 9; }
+          else { ctx.strokeStyle = col(it.hue, 75); ctx.lineWidth = 5; }
           ctx.beginPath(); ctx.arc(it.x, it.y, r * (1.15 + 0.3 * ee) * p, 0, Math.PI * 2); ctx.stroke();
           if (result.game === 'rank' && ee > 0) {
             ctx.globalAlpha = fade * ee;
@@ -483,7 +482,7 @@
   countBtn.addEventListener('mousedown', e => { if (!('ontouchstart' in window)) startPress(e); });
   countBtn.addEventListener('mouseup', e => { if (!('ontouchstart' in window)) endPress(e); });
 
-  function updateDot() { dot.style.display = (S.showDot && (S.mode !== 'random' || S.wiggle)) ? 'block' : 'none'; }
+  function updateDot() { dot.style.display = (S.showDot && S.mode !== 'random') ? 'block' : 'none'; }
   const GAMES = ['pick', 'teams', 'rank'], GAME_NAMES = { pick: 'Pick', teams: 'Teams', rank: 'Ranking' };
   const gameBtn = document.getElementById('game');
   const gameTap = e => { e.preventDefault(); S.game = GAMES[(GAMES.indexOf(S.game) + 1) % 3]; save(); render(); };
@@ -504,7 +503,6 @@
     document.querySelectorAll('#games button').forEach(b => b.classList.toggle('on', b.dataset.game === S.game));
     document.getElementById('teamsRow').classList.toggle('hidden', S.game !== 'teams');
     document.getElementById('placeRow').classList.toggle('hidden', S.game !== 'rank');
-    document.getElementById('wiggle').classList.toggle('on', S.wiggle);
     document.getElementById('winVal').textContent = S.winners;
     document.getElementById('nthVal').textContent = S.nth;
     document.getElementById('speedVal').textContent = SPEEDS[S.speed].n;
@@ -519,7 +517,6 @@
     updateDot();
   }
   document.querySelectorAll('#games button').forEach(b => b.onclick = () => { S.game = b.dataset.game; save(); render(); });
-  document.getElementById('wiggle').onclick = () => { S.wiggle = !S.wiggle; save(); render(); };
   document.querySelectorAll('#modes button').forEach(b => b.onclick = () => { S.mode = b.dataset.mode; save(); render(); });
   document.querySelectorAll('#presets button').forEach(b => b.onclick = () => { S.zone = b.dataset.z.split(',').map(Number); save(); render(); });
   document.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
